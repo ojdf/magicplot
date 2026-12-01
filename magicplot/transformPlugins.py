@@ -11,15 +11,18 @@ In the ``__init__`` function call the ``__init__`` of the base class, and
 provide parameters and default values as a dictionary, as well as a name for the
 plugin::
 
+    from magicplot.transformPlugins import TransformPlugin
+    import numpy
+
     class Plugin(TransformPlugin):
         def __init__(self):
             TransformPlugin.__init__(
                 params={'param1': param1, 'param2': param2},
                 name ='MyTransform')
 
-If any modules are needed (other than ``numpy``, which is already imported),
-import them here. The ``params`` can be changed by the user through the
-transforms dialog.
+Import any modules used by the plugin and import ``TransformPlugin`` from
+``magicplot.transformPlugins``. The ``params`` can be changed by the user
+through the transforms dialog.
 
 The ``run()`` method should take ``self.data`` as an input and return the
 transformed data. Any parameters can be obtained from ``self.params``::
@@ -36,7 +39,8 @@ directory and it will be autodetected by MagicPlot.
 See the example plugins in the transforms directory for more information.
 """
 
-import sys
+import importlib.util
+import logging
 # Try importing PyQt5, if not fall back to PyQt4
 try:
     from PyQt5 import QtCore, QtGui, QtWidgets, uic
@@ -46,36 +50,35 @@ except ImportError:
     QtWidgets = QtGui
     PyQTv = 4
 # from PyQt4 import QtGui, QtCore
-import numpy
 import os
-import copy
 PATH = os.path.dirname(os.path.abspath(__file__))
 
 class TransformPlugin(QtCore.QObject):
     """
     Base class for transform plugins for MagicPlot
     """
-    def __init__(self, params={}, name='Plugin'):
+    def __init__(self, params=None, name='Plugin'):
         super(TransformPlugin, self).__init__()
-        self.params = params
+        self.params = dict(params or {})
         self.name = name
 
     def setData(self, data):
         self.data = data
 
-    def setParams(self, params):
+    def setParams(self, params=None):
         for i in self.paramBoxList.keys():
             self.params[i] = self.paramBoxList[i].value()
 
     def transform(self):
-        pass
+        raise NotImplementedError(
+            "Transform plugins must implement transform()")
 
     def generateUi(self):
         self.layout = QtWidgets.QGridLayout()
         self.paramBoxList = {}
         for i in self.params.keys():
             label = QtWidgets.QLabel(i)
-            box = QtGui.QDoubleSpinBox()
+            box = QtWidgets.QDoubleSpinBox()
             box.setValue(self.params[i])
             box.valueChanged.connect(self.setParams)
             self.paramBoxList[i] = box
@@ -107,6 +110,7 @@ class TransformDialog(QtWidgets.QDialog):
         self.layout.addWidget(self.tList, 1,0)
         self.layout.addWidget(self.aList, 1,1)
         self.setLayout(self.layout)
+        self.plugin_classes = {}
         self.getTransforms()
 
     def getTransforms(self):
@@ -115,17 +119,35 @@ class TransformDialog(QtWidgets.QDialog):
         to the list
         """
         self.plugin_dict = {}
+        self.plugin_classes = {}
         path = os.path.abspath(os.path.join(PATH, './plugins/transforms'))
-        for i in os.listdir(path):
-            if i in ['__init__.py', '__pycache__']:
+        for filename in sorted(os.listdir(path)):
+            if not filename.endswith('.py') or filename == '__init__.py':
                 continue
 
-            fname = os.path.join(path, i)
-            with open(fname, 'r') as f:
-                exec(f.read(), globals())
-                plugin = Plugin()
-                self.plugin_dict[plugin.name] = plugin
-                self.tList.addItem(plugin.name)
+            fname = os.path.join(path, filename)
+            module_name = '{}.plugins.transforms.{}'.format(
+                __package__, os.path.splitext(filename)[0])
+            spec = importlib.util.spec_from_file_location(module_name, fname)
+            if spec is None or spec.loader is None:
+                raise ImportError("Cannot load transform plugin {}".format(fname))
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+                plugin_class = getattr(module, 'Plugin')
+                if not issubclass(plugin_class, TransformPlugin):
+                    raise TypeError(
+                        "{}.Plugin must inherit TransformPlugin".format(fname))
+                plugin = plugin_class()
+            except Exception:
+                logging.exception("Failed to load transform plugin %s", fname)
+                raise
+            if plugin.name in self.plugin_dict:
+                raise ValueError(
+                    "Duplicate transform plugin name: {}".format(plugin.name))
+            self.plugin_dict[plugin.name] = plugin
+            self.plugin_classes[plugin.name] = plugin_class
+            self.tList.addItem(plugin.name)
 
 class TransformListView(QtWidgets.QListWidget):
     """
@@ -189,6 +211,8 @@ class ActiveTransformListView(QtWidgets.QListWidget):
 
     def openParamDialog(self):
         item = self.currentItem()
+        if item is None:
+            return
         plugin = self.parent().plugin_dict[item.text()]
         if plugin.params != {}:
             dialog = ParamDialog(plugin)
@@ -196,11 +220,18 @@ class ActiveTransformListView(QtWidgets.QListWidget):
 
     def showContextMenu(self, pos):
         globalpos = self.mapToGlobal(pos)
-        contextMenu = QtWidgets.QMenu()
+        item = self.itemAt(pos)
+        if item is not None:
+            self.setCurrentItem(item)
+        contextMenu = QtWidgets.QMenu(self)
         delete_action = QtWidgets.QAction('Delete', self)
+        delete_action.setEnabled(item is not None)
         delete_action.triggered.connect(self.removeItem)
         contextMenu.addAction(delete_action)
         paramdialog_action = QtWidgets.QAction('Parameters', self)
+        paramdialog_action.setEnabled(
+            item is not None
+            and bool(self.parent().plugin_dict[item.text()].params))
         paramdialog_action.triggered.connect(self.openParamDialog)
         contextMenu.addAction(paramdialog_action)
         contextMenu.exec_(globalpos)

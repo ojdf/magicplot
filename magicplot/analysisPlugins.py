@@ -16,8 +16,8 @@ class::
             AnalysisPlugin.__init__(params={'param1': param1, 'param2': param2},
                 name='MyPlugin')
 
-``numpy`` is already imported, but if you need other modules for analysis then
-import them in ``__init__``
+Import ``AnalysisPlugin`` from ``magicplot.analysisPlugins`` and explicitly
+import the modules used by each plugin.
 
 The ``run()`` method of your plugin should take ``self.data`` and return some
 data, this will be displayed in the output box in the analysis pane. You can get
@@ -31,7 +31,9 @@ parameter values::
         return output
 
 Place ``MyPlugin.py`` into the ``MagicPlot/plugins/analysis`` directory and it
-will be autodetected by MagicPlot.
+will be autodetected by MagicPlot. Plugin ``run()`` methods execute in a worker
+thread and must not access Qt widgets; treat ``self.data`` and ``self.params``
+as inputs.
 
 See the example plugins in the analysis plugins directory for more information.
 """
@@ -43,36 +45,37 @@ except ImportError:
     from PyQt4 import QtCore, QtGui, uic
     QtWidgets = QtGui
     PyQTv = 4
-import numpy
 import logging
+import threading
 
 class AnalyserEmitter(QtCore.QObject):
-    sigAnalysisFinished = QtCore.pyqtSignal(object)
+    sigAnalysisFinished = QtCore.pyqtSignal(int, object)
     
 class Analyser(QtCore.QRunnable):
-    
-    def __init__(self, parent):
-        super(Analyser, self).__init__()
-        self.data = None
-        self.emitter = AnalyserEmitter()
-        self.setAutoDelete(False)
+    """Run one immutable snapshot of analysis inputs."""
 
-    def setData(self, data):
-        self.data = data
+    def __init__(self, generation, pluginInputs):
+        super(Analyser, self).__init__()
+        self.generation = generation
+        self.pluginInputs = pluginInputs
+        self.emitter = AnalyserEmitter()
 
     def run(self):
-        outputDict = self.runPlugins()
-        self.emitter.sigAnalysisFinished.emit(outputDict)
+        output = self.runPlugins()
+        self.emitter.sigAnalysisFinished.emit(self.generation, output)
 
     def runPlugins(self):
         outputDict = []
-        for i in self.pluginList:
-            i.setParams()
-            try:
-                output = i.run()
-                outputDict.append(output)
-            except Exception as e:
-                outputDict.append(e.args[0])
+        for plugin, data, params in self.pluginInputs:
+            with plugin._executionLock:
+                plugin.data = data
+                plugin.params = params
+                try:
+                    outputDict.append(plugin.run())
+                except Exception as error:
+                    logging.exception(
+                        "Analysis plugin %s failed", plugin.name)
+                    outputDict.append(str(error))
         return outputDict
 
 class AnalysisPlugin(QtWidgets.QWidget):
@@ -80,17 +83,23 @@ class AnalysisPlugin(QtWidgets.QWidget):
     Base class for analysis plugins for MagicPlot.
     """
 
-    def __init__(self, params={}, name='Plugin'):
+    def __init__(self, params=None, name='Plugin'):
         super(AnalysisPlugin, self).__init__()
-        self.params = params
+        self.params = dict(params or {})
         self.name = name
+        self._executionLock = threading.RLock()
 
     def setData(self, data):
-        self.data = data
+        with self._executionLock:
+            self.data = data
 
     def setParams(self):
-        for i in self.paramBoxList.keys():
-            self.params[i] = self.paramBoxList[i].value()
+        values = {
+            name: box.value()
+            for name, box in self.paramBoxList.items()
+        }
+        with self._executionLock:
+            self.params.update(values)
 
     def run(self):
         """

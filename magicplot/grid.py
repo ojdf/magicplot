@@ -74,6 +74,8 @@ class Grid(QtWidgets.QGraphicsRectItem):
 
     @nRows.setter
     def nRows(self, nRows):
+        if nRows < 1:
+            raise ValueError("A grid must have at least one row")
         self._nRows = nRows
         try:
             for i in self.hLines:
@@ -89,6 +91,8 @@ class Grid(QtWidgets.QGraphicsRectItem):
 
     @nColumns.setter
     def nColumns(self, nColumns):
+        if nColumns < 1:
+            raise ValueError("A grid must have at least one column")
         self._nColumns = nColumns
         try:
             for i in self.vLines:

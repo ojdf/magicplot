@@ -1,4 +1,6 @@
-from scipy.stats import linregress
+from magicplot.analysisPlugins import AnalysisPlugin
+
+
 class Plugin(AnalysisPlugin):
 
     def __init__(self):
@@ -12,7 +14,7 @@ class Plugin(AnalysisPlugin):
         norm = ( 3.1415926/4.*(1.-self.params['central_obsc']**2) /
                 (0.206265*self.params['wavelength(um)']/self.params['diameter']/self.params['pixel_scale'] )**2 )
         # () The total integral under the recorded PSF:
-        if len(self.data) == 2:
+        if isinstance(self.data, (tuple, list)) and len(self.data) == 2:
             image = self.data[1]
         else:
             image = self.data

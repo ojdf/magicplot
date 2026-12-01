@@ -6,6 +6,10 @@ build-backend = "setuptools.build_meta"
 name = "magicplot"
 authors = [
   { name="Ollie Farley", email="o.j.d.farley@durham.ac.uk" },
+  { name="David Barr" },
+]
+maintainers = [
+  { name="David Barr" },
 ]
 description = "A generalised, powerful plotting tool for science"
 readme = "README.md"
@@ -13,12 +17,18 @@ requires-python = ">=3.7"
 classifiers = [
     "Programming Language :: Python :: 3",
 ]
-license = {file = "LICENSE.md"}
-dependencies = ["numpy", 
-"pyqtgraph",
-"PyQt5",
-"scipy"]
+license = {file = "LICENSE"}
+dependencies = [
+    "numpy",
+    "pyqtgraph",
+    "PyQt5",
+    "scipy",
+]
 dynamic = ["version"]
+
+[tool.setuptools.packages.find]
+include = ["magicplot", "magicplot.*"]
+namespaces = false
 
 [tool.setuptools_scm]
 write_to = "magicplot/_version.py"

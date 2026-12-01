@@ -1,0 +1,66 @@
+:root {
+    --mp-purple: #68246d;
+    --mp-yellow: #ffd53a;
+    --mp-ink: #002a41;
+    --mp-surface: #f5f2f6;
+}
+
+.wy-nav-top,
+.wy-side-nav-search {
+    background: var(--mp-purple);
+}
+
+.wy-nav-content h1,
+.wy-nav-content h2 {
+    color: var(--mp-purple);
+}
+
+.wy-nav-content h1 {
+    border-bottom: 2px solid var(--mp-yellow);
+    padding-bottom: 0.3em;
+}
+
+.wy-nav-content a {
+    color: #17637b;
+}
+
+.wy-nav-content a:hover {
+    color: var(--mp-purple);
+}
+
+.mp-hero {
+    background: var(--mp-purple);
+    border-radius: 6px;
+    color: white;
+    margin: 1.5em 0;
+    padding: 1.5em;
+}
+
+.mp-hero p:first-child {
+    font-size: 1.35em;
+    font-weight: bold;
+}
+
+.wy-nav-content .mp-hero a {
+    color: white;
+    text-decoration: underline;
+}
+
+.mp-cards {
+    display: grid;
+    gap: 1em;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    margin: 1.5em 0;
+}
+
+.mp-card {
+    background: var(--mp-surface);
+    border-left: 4px solid var(--mp-purple);
+    border-radius: 4px;
+    color: var(--mp-ink);
+    padding: 1em;
+}
+
+.mp-card p:last-child {
+    margin-bottom: 0;
+}

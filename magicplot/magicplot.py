@@ -1,4 +1,5 @@
 import os
+import sys
 # SRC_PATH = os.path.dirname(os.path.abspath(__file__))
 # os.system("pyuic4 {0}/magicPlot.ui > {0}/magicPlot_ui.py".format(SRC_PATH))
 
@@ -109,12 +110,15 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
     def __init__(self, parent=None):
         super(MagicPlot, self).__init__(parent)
         self.windowPlots = []
+        self.data = None
         self.setupUi(self)
         self.shapeDrawer = shapeDrawer.ShapeDrawer()
         self.shapeLayout.addWidget(self.shapeDrawer)
         self.analysisPane = analysisPane.AnalysisPane(parent=self)
         self.analysisLayout.addWidget(self.analysisPane)
         self.transformer = transforms.Transformer()
+        self.transformer.sigTransformFinished.connect(
+            self._applyTransformedData)
         self.dataUpdateSignal1d.connect(self.dataUpdateHandler)
         self.dataUpdateSignal2d.connect(self.dataUpdateHandler)
 
@@ -169,6 +173,49 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         self.toggleFullscreenAction.setCheckable(True)
         self.toggleFullscreenAction.toggled.connect(self.toggleFullscreen)
 
+        self.plotStyleMenu = QtWidgets.QMenu('1D Plot Style', self)
+        self.plotStyleActionGroup = QtWidgets.QActionGroup(self)
+        self.plotStyleActionGroup.setExclusive(True)
+        self.linePlotAction = QtWidgets.QAction('Line', self.plotStyleActionGroup)
+        self.linePlotAction.setCheckable(True)
+        self.linePlotAction.setChecked(True)
+        self.barPlotAction = QtWidgets.QAction('Bars', self.plotStyleActionGroup)
+        self.barPlotAction.setCheckable(True)
+        self.plotStyleMenu.addActions(
+            [self.linePlotAction, self.barPlotAction])
+        self.linePlotAction.triggered.connect(
+            lambda checked: self.setCurrentPlotType('line'))
+        self.barPlotAction.triggered.connect(
+            lambda checked: self.setCurrentPlotType('bar'))
+        self.currentDataItem = None
+
+        self.imageColorMenu = QtWidgets.QMenu('Color Map', self)
+        self.imageColorMapActions = {}
+        self.imageColorMapActionGroup = QtWidgets.QActionGroup(self)
+        self.imageColorMapActionGroup.setExclusive(True)
+        gradient_editor = pyqtgraph.graphicsItems.GradientEditorItem
+        color_map_names = sorted(gradient_editor.Gradients)
+        for color_map_name in color_map_names:
+            action = QtWidgets.QAction(
+                color_map_name, self.imageColorMapActionGroup)
+            action.setCheckable(True)
+            action.triggered.connect(
+                lambda checked, name=color_map_name:
+                    self.setImageColorMap(name))
+            self.imageColorMenu.addAction(action)
+            self.imageColorMapActions[color_map_name] = action
+        self.currentColorMap = (
+            'grey' if 'grey' in self.imageColorMapActions
+            else color_map_names[0])
+        self.imageColorMapActions[self.currentColorMap].setChecked(True)
+
+        self._menuStyle = None
+        if sys.platform == 'darwin':
+            self._menuStyle = QtWidgets.QStyleFactory.create('Fusion')
+            if self._menuStyle is None:
+                raise RuntimeError("Qt Fusion style is not available")
+            self._menuStyle.setParent(self)
+
         # Guess that 2-d plot will be common
         # Need to initialise using plotMode = 2 or will not add PlotWidget
         # to layout
@@ -197,8 +244,11 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         self.viewBox = self.plotView.getViewBox()
         self.viewBox.menu.addMenu(self.showMenu)
         self.viewBox.menu.addMenu(self.transformer.transMenu)
+        self.viewBox.menu.addMenu(self.plotStyleMenu)
         self.viewBox.menu.addAction(self.toggleFullscreenAction)
         self.analysisPane.initRegion(self.plotView)
+        self.analysisPane.regionCheckbox.setEnabled(True)
+        self._configurePlotMenus()
         self.plotItems = []
 
     def set2dPlot(self):
@@ -211,12 +261,26 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         # self.hist.setImageItem(self.plotItem)
         self.viewBox.menu.addMenu(self.showMenu)
         self.viewBox.menu.addMenu(self.transformer.transMenu)
+        self.viewBox.menu.addMenu(self.imageColorMenu)
         self.viewBox.menu.addAction(self.toggleFullscreenAction)
 
         # lock aspect ratio to 1:1? Is there any reason not to?
         self.viewBox.setAspectLocked()
 
+        self.analysisPane.regionCheckbox.setChecked(False)
+        self.analysisPane.regionCheckbox.setEnabled(False)
+        self._configurePlotMenus()
         self.plotItems = []
+
+    def _configurePlotMenus(self):
+        if self._menuStyle is None:
+            return
+        menus = [self.viewBox.menu, self.plotView.getPlotItem().ctrlMenu]
+        while menus:
+            menu = menus.pop()
+            menu.setStyle(self._menuStyle)
+            menus.extend(action.menu() for action in menu.actions()
+                         if action.menu() is not None)
 
     @property
     def plotMode(self):
@@ -236,16 +300,26 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         self.plotLayout.addWidget(self.plotView)
 
         self.shapeDrawer.clearShapes()
+        self.shapeDrawer.setView(self.plotView, self.plotItems)
 
     def deletePlotItems(self):
-        for i in self.plotItems:
+        for i in list(self.plotItems):
             self.deletePlotItem(i)
         for i in reversed(range(self.plotLayout.count())):
             self.plotLayout.itemAt(i).widget().setParent(None)
+        self.currentDataItem = None
 
     def deletePlotItem(self, item):
+        item.disconnectFromTransformer()
+        if isinstance(item, MagicPlotDataItem) and item.barItem is not None:
+            self.plotView.removeItem(item.barItem)
         self.plotItems.remove(item)
         self.plotView.removeItem(item)
+        if not self.plotItems:
+            self.data = None
+            self.mousePosLabel.clear()
+        if item is self.currentDataItem:
+            self.currentDataItem = None
 
     @property
     def panBounds(self):
@@ -302,32 +376,52 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         If the mouse is in the image, print both the mouse position and
         pixel value to the gui
         """
-        imgPos = pos
-        self.mousePos = self.viewBox.mapSceneToView(imgPos)
+        self.mousePos = self.viewBox.mapSceneToView(pos)
         value = None
 
-        # These need to be integers otherwise pyqtgraph throws a warning
-        mousePos_x = int(self.mousePos.x())
-        mousePos_y = int(self.mousePos.y())
+        mousePos_x = self.mousePos.x()
+        mousePos_y = self.mousePos.y()
 
-        # Try to index, if not then out of bounds. Don't worry about that.
-        # Also ignore if no data plotted
-        try:
+        if self.data is not None:
             if self.plotMode == 1:
-                value = self.data[1][mousePos_x]
-            if self.plotMode == 2:
-                # Only do stuff if position above 0.
-                if min(mousePos_x, mousePos_y)>0:
-                    value = self.data[mousePos_x,mousePos_y]
+                try:
+                    x_data, y_data = self.data
+                    x_data = numpy.asarray(x_data)
+                    y_data = numpy.asarray(y_data)
+                    if x_data.size and y_data.size:
+                        index = numpy.nanargmin(numpy.abs(x_data - mousePos_x))
+                        value = y_data[index]
+                except (TypeError, ValueError, IndexError):
+                    value = None
+            elif self.plotMode == 2:
+                image = numpy.asarray(self.data)
+                if image.ndim == 2:
+                    column = int(numpy.floor(mousePos_x))
+                    row = int(numpy.floor(mousePos_y))
+                    if (0 <= column < image.shape[1]
+                            and 0 <= row < image.shape[0]):
+                        value = image[row, column]
 
-        except (IndexError, AttributeError, TypeError):
-            # These all imply there is nothing plotted
-            # TODO Handle this better
-            pass
-
-        if value!=None:
+        if value is not None:
             self.mousePosLabel.setText ("(%d,%d) : %.2f"%
-                        (mousePos_x, mousePos_y, value) )
+                        (int(mousePos_x), int(mousePos_y), value) )
+        else:
+            self.mousePosLabel.clear()
+
+    def setCurrentPlotType(self, plot_type):
+        """Set the style of the most recently plotted 1D trace."""
+        if self.currentDataItem is not None:
+            self.currentDataItem.setType(plot_type)
+            self.linePlotAction.setChecked(plot_type == 'line')
+            self.barPlotAction.setChecked(plot_type == 'bar')
+
+    def setImageColorMap(self, color_map_name):
+        """Set the color map used by the image histogram and current image."""
+        if color_map_name not in self.imageColorMapActions:
+            raise ValueError("Unknown color map: {}".format(color_map_name))
+        self.hist.gradient.loadPreset(color_map_name)
+        self.currentColorMap = color_map_name
+        self.imageColorMapActions[color_map_name].setChecked(True)
 
 
     # Plotting methods
@@ -340,13 +434,12 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         Returns:
             MagicPlotImageItem: an empty MagicPlotImageItem
         """
-        imageItem = MagicPlotImageItem(self)
-        try:
-            self.plotItems[0] = imageItem
-        except IndexError:
-            self.plotItems.append(imageItem)
         if self.plotMode != 2:
             self.plotMode = 2
+        for old_item in list(self.plotItems):
+            self.deletePlotItem(old_item)
+        imageItem = MagicPlotImageItem(self)
+        self.plotItems.append(imageItem)
         self.plot2d(imageItem)
         return imageItem
 
@@ -382,61 +475,59 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
             MagicPlotImageItem: If 2D plot
         """
 
-        # try 2d first
-        try:
-            if args[0].ndim == 2 and len(args) == 1 and args[0].shape[1] != 2:
+        requested_mode = kwargs.pop('plotMode', None)
+        if requested_mode not in (None, 1, 2):
+            raise ValueError("plotMode must be 1, 2 or None")
+        pan_bounds = kwargs.pop('panBounds', None)
+        if not args:
+            raise ValueError("plot requires data")
 
-                dataItem = MagicPlotImageItem(self, *args, **kwargs)
+        data_array = numpy.asarray(args[0]) if len(args) == 1 else None
+        is_image = (
+            len(args) == 1
+            and data_array is not None
+            and data_array.ndim == 2
+            and (requested_mode == 2
+                 or (requested_mode is None and data_array.shape[1] != 2)))
+        if requested_mode == 2 and not is_image:
+            raise ValueError(
+                "2D plotting requires one two-dimensional data array")
 
-                if self.plotMode != 2:
-                    self.plotMode = 2
+        if is_image:
+            if self.plotMode != 2:
+                self.plotMode = 2
+            for old_item in list(self.plotItems):
+                self.deletePlotItem(old_item)
+            dataItem = MagicPlotImageItem(self, data_array, **kwargs)
+            self.plotView.clear()
+            self.plotItems.append(dataItem)
+            self.plot2d(dataItem)
+            self.data = dataItem.image
+            self.dataUpdateSignal2d.emit(self.data)
+        else:
+            dataItem = MagicPlotDataItem(self, *args, **kwargs)
+            if self.plotMode != 1 and not dataItem.overlay:
+                self.plotMode = 1
+            self.plotItems.append(dataItem)
+            self.plot1d(dataItem)
+            self.data = dataItem.getData()
+            self.dataUpdateSignal1d.emit(self.data)
 
-                # make sure we don't have more than a single 2d plotitem in the list
-                try:
-                    self.plotItems[0] = dataItem
-                except IndexError:
-                    self.plotItems.append(dataItem)
-
-
-                # clear the view then add new dataItem
-                self.plotView.clear()
-                self.plot2d(dataItem)
-                self.data = dataItem.image
-                self.dataUpdateSignal2d.emit(self.data)
-
-            else:
-                # data doesn't match 2D data spec
-                raise IndexError('Given data does not fit 2D plot specification')
-
-        except (IndexError, AttributeError):
-            # this usually means the data is 1D so try to plot 1D
-            try:
-                # Try to plot 1d
-                dataItem = MagicPlotDataItem(self, *args, **kwargs)
-
-                if self.plotMode != 1 and not dataItem.overlay:
-                    self.plotMode = 1
-
-                self.plotItems.append(dataItem)
-                self.plot1d(dataItem)
-                self.data = dataItem.getData()
-                self.dataUpdateSignal1d.emit(self.data)
-
-            except Exception as e:
-                # This means the data is unplottable by pyqtgraph
-                logging.error('Unable to plot 1D or 2D, check data')
-                raise
-
-        # lock panning to plot area
-        if 'panBounds' in kwargs.keys():
-            self.panBounds = kwargs['panBounds']
+        if pan_bounds is not None:
+            self.panBounds = pan_bounds
 
         if self._panBounds:
             self.updatePanBounds()
 
-        self.transformer.sigActiveToggle.connect(
-                dataItem.transformToggle)
         return dataItem
+
+    def _applyTransformedData(self, item, request_id, result, error):
+        if item not in self.plotItems or item._transformRequestId != request_id:
+            return
+        if error:
+            logging.error("Transform failed for %s:\n%s", item.name(), error)
+            return
+        item._setTransformedData(result)
 
 
     def plot1d(self, dataItem):
@@ -448,8 +539,14 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
                 returned by MagicPlot.plot() or MagicPlot.getDataItem()
         """
         self.plotView.addItem(dataItem)
+        self.currentDataItem = dataItem
+        self.linePlotAction.setChecked(dataItem.plotType == 'line')
+        self.barPlotAction.setChecked(dataItem.plotType == 'bar')
+        dataItem.updatePlotStyle()
+        self.transformer.sigActiveToggle.connect(dataItem.transformToggle)
         dataItem.sigPlotChanged.connect(lambda:
             self.dataUpdateSignal1d.emit(dataItem.getData()))
+        dataItem.sigPlotChanged.connect(dataItem.updateBarData)
         self.plotItems[-1].scene().sigMouseMoved.connect(
                 self.mousePosMoved)
         self.shapeDrawer.setView(self.plotView, self.plotItems)
@@ -468,6 +565,7 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
                 returned by MagicPlot.plot() or MagicPlot.getImageItem()
         """
         self.plotView.addItem(imageItem)
+        self.transformer.sigActiveToggle.connect(imageItem.transformToggle)
         imageItem.sigImageChanged.connect(lambda:
             self.dataUpdateSignal2d.emit(imageItem.image))
         self.plotItem = imageItem
@@ -477,6 +575,15 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         self.shapeDrawer.setView(self.plotView, self.plotItems)
         self.updatePanBounds()
         self.viewBox.autoRange()
+        if imageItem.image is None or imageItem.image.size == 0:
+            def fitFirstImage():
+                if imageItem not in self.plotItems:
+                    imageItem.sigImageChanged.disconnect(fitFirstImage)
+                elif imageItem.image is not None and imageItem.image.size:
+                    imageItem.sigImageChanged.disconnect(fitFirstImage)
+                    self.viewBox.autoRange()
+
+            imageItem.sigImageChanged.connect(fitFirstImage)
 
     def updatePlot(self):
         """
@@ -490,6 +597,7 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
         Connected to the dataUpdate1d and dataUpdate2d signals, handles
         updating data in the plot.
         """
+        self.data = data
         self.analysisPane.runPluginSignal.emit(data)
         if self.plotMode == 2 and self.autoLevels:
             self.setHistFromData(data)
@@ -725,9 +833,13 @@ class MagicPlotImageItem(pyqtgraph.ImageItem):
             self._name = '2DPlotItem'
 
         super(MagicPlotImageItem, self).__init__(*args, **kwargs)
+        self._transformRequestId = 0
         self.windows = []
         self.sigImageChanged.connect(self.updateWindows)
-        self.parent.transformer.worker.emitter.sigWorkerFinished.connect(super(MagicPlotImageItem, self).setImage)
+
+    def disconnectFromTransformer(self):
+        self._transformRequestId += 1
+        self.parent.transformer.sigActiveToggle.disconnect(self.transformToggle)
 
     def setData(self, data, **kwargs):
         """
@@ -743,11 +855,16 @@ class MagicPlotImageItem(pyqtgraph.ImageItem):
         """
         # transform if transformer is active
         if self.parent.transformer.active and image is not None:
-            self.parent.transformer.transform(image)
+            self._transformRequestId += 1
+            self.parent.transformer.transform(
+                self, image, self._transformRequestId)
             return
 
         # call the pyqtgraph.ImageItem.setImage() function
         super(MagicPlotImageItem, self).setImage(image, **kwargs)
+
+    def _setTransformedData(self, data):
+        super(MagicPlotImageItem, self).setImage(data)
 
     def informViewBoundsChanged(self):
         super(MagicPlotImageItem, self).informViewBoundsChanged()
@@ -774,17 +891,28 @@ class MagicPlotImageItem(pyqtgraph.ImageItem):
         window.show()
         self.windows.append([window, plt, roi])
 
+    def freezeRoiWindows(self, roi):
+        """Stop updating windows for a removed ROI, keeping their last data."""
+        for entry in self.windows:
+            if entry[2] is roi:
+                entry[2] = None
+
     def updateWindows(self):
         """
         Update the RoI plots
         """
-        for i in self.windows:
+        for i in list(self.windows):
             try:
                 window, plt, roi = i
+                if roi is None:
+                    continue
+                if self.scene() is None or roi.scene() is not self.scene():
+                    i[2] = None
+                    continue
                 sliceData = roi.getArrayRegion(self.image, self)
                 plt.setData(sliceData)
-            except:
-                logging.debug("RoI doesn't exist, removing window from list")
+            except (RuntimeError, ValueError, IndexError):
+                logging.exception("Unable to update a region-of-interest plot")
                 self.windows.remove(i)
 
     def transformToggle(self, checked):
@@ -796,6 +924,7 @@ class MagicPlotImageItem(pyqtgraph.ImageItem):
             checked (bool): If True, then transforms are applied and the
                 original data is saved.
         """
+        self._transformRequestId += 1
         if checked:
             self.originalData = self.getData()
             self.setData(self.getData())
@@ -846,6 +975,9 @@ class MagicPlotDataItem(pyqtgraph.PlotDataItem):
         # setData with pyqtgraph.PlotDataItem.setData()
         self.parent = parent
         super(MagicPlotDataItem, self).__init__(*args, **kwargs)
+        self.plotType = 'line'
+        self.barItem = None
+        self._transformRequestId = 0
 
         # if item is to be plotted over a 2D plot
         if 'overlay' in kwargs.keys():
@@ -857,9 +989,10 @@ class MagicPlotDataItem(pyqtgraph.PlotDataItem):
         self.transformItem = pyqtgraph.PlotDataItem()
 
         self.originalData = self.getData()
-        if not self.overlay:
-            self.parent.transformer.worker.emitter.sigWorkerFinished.connect(super(MagicPlotDataItem, self).setData)
 
+    def disconnectFromTransformer(self):
+        self._transformRequestId += 1
+        self.parent.transformer.sigActiveToggle.disconnect(self.transformToggle)
 
     def informViewBoundsChanged(self):
         super(MagicPlotDataItem, self).informViewBoundsChanged()
@@ -882,24 +1015,108 @@ class MagicPlotDataItem(pyqtgraph.PlotDataItem):
 
         Parameters:
             plotType (str): A string describing the plot type, choose from
-                'scatter' or 'line'
+                'scatter', 'line' or 'bar'
         """
 
+        if plotType not in ('scatter', 'line', 'bar'):
+            raise ValueError("Plot type must be 'scatter', 'line' or 'bar'")
+
+        self.plotType = plotType
+        if plotType == 'bar':
+            if self.barItem is None:
+                self.barItem = pyqtgraph.BarGraphItem(
+                    x=[], height=[], width=0.8, brush=self._barBrush())
+            self.updatePlotStyle()
+            return
+
+        if self.barItem is not None:
+            self.barItem.setVisible(False)
+        self.setVisible(True)
         if plotType == 'scatter':
             self.setPen(None)
             self.setSymbol('o')
-        if plotType == 'line':
+        else:
             self.setColor('w')
             self.setSymbol(None)
+
+    def _barBrush(self):
+        pen = self.opts.get('pen')
+        if pen is None:
+            try:
+                color = pyqtgraph.intColor(self.parent.plotItems.index(self))
+            except ValueError:
+                color = pyqtgraph.intColor(0)
+        elif hasattr(pen, 'color'):
+            color = pen.color()
+        else:
+            color = pen
+        return pyqtgraph.mkBrush(color)
+
+    def _barWidths(self, x_data):
+        unique_x = numpy.unique(x_data[numpy.isfinite(x_data)])
+        if unique_x.size == 0:
+            return numpy.ones(x_data.shape, dtype=float)
+
+        gaps = numpy.diff(unique_x)
+        positive_gaps = gaps[gaps > 0]
+        fallback = numpy.median(positive_gaps) if positive_gaps.size else 1.0
+        positions = numpy.searchsorted(unique_x, x_data)
+        left = numpy.full(x_data.shape, numpy.nan, dtype=float)
+        right = numpy.full(x_data.shape, numpy.nan, dtype=float)
+        has_left = positions > 0
+        has_right = positions < unique_x.size - 1
+        left[has_left] = x_data[has_left] - unique_x[positions[has_left] - 1]
+        right[has_right] = unique_x[positions[has_right] + 1] - x_data[has_right]
+        distances = numpy.fmin(left, right)
+        distances[~numpy.isfinite(distances)] = fallback
+        return distances * 0.8
+
+    def updatePlotStyle(self):
+        if self.plotType == 'bar':
+            if self.barItem is None:
+                return
+            if self.barItem.scene() is None and self.scene() is not None:
+                self.parent.plotView.addItem(self.barItem)
+            self.setVisible(False)
+            self.barItem.setVisible(True)
+            self.updateBarData()
+        elif self.barItem is not None:
+            self.barItem.setVisible(False)
+            self.setVisible(True)
+
+    def updateBarData(self, *args):
+        if self.plotType != 'bar' or self.barItem is None:
+            return
+        data = self.getData()
+        if (data is None or data[0] is None or data[1] is None):
+            self.barItem.setOpts(x=[], height=[], width=0.8)
+            return
+        x_data = numpy.asarray(data[0], dtype=float)
+        y_data = numpy.asarray(data[1], dtype=float)
+        if x_data.shape != y_data.shape:
+            raise ValueError("Bar plot x and y data must have matching shapes")
+        finite = numpy.isfinite(x_data) & numpy.isfinite(y_data)
+        x_data = x_data[finite]
+        y_data = y_data[finite]
+        self.barItem.setOpts(
+            x=x_data,
+            height=y_data,
+            width=self._barWidths(x_data),
+            brush=self._barBrush())
 
     def setData(self, *args, **kwargs):
         # transform if transformer is active
         if self.parent.transformer.active and not self.overlay:
             self.transformItem.setData(*args, **kwargs)
-            self.parent.transformer.transform(self.transformItem.getData())
+            self._transformRequestId += 1
+            self.parent.transformer.transform(
+                self, self.transformItem.getData(), self._transformRequestId)
             return
 
         super(MagicPlotDataItem, self).setData(*args, **kwargs)
+
+    def _setTransformedData(self, data):
+        super(MagicPlotDataItem, self).setData(data)
 
     def transformToggle(self, checked):
         """
@@ -910,6 +1127,7 @@ class MagicPlotDataItem(pyqtgraph.PlotDataItem):
             checked (bool): If True, then transforms are applied and the
                 original data is saved.
         """
+        self._transformRequestId += 1
         if checked:
             self.originalData = self.getData()
             self.setData(self.getData()[0], self.getData()[1])

@@ -22,7 +22,7 @@ QPEN_WIDTH = 0
 from . import shapeHolder
 from .grid import Grid
 # from .pyqtgraph import RectROI, CircleROI, LineSegmentROI
-from pyqtgraph import RectROI, CircleROI, LineSegmentROI
+from pyqtgraph import RectROI, CircleROI, EllipseROI, LineSegmentROI
 import magicplot
 import numpy
 import logging
@@ -67,6 +67,9 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
         # Init roi
         self.roi = None
+        self.roiPlotItem = None
+        self._drawingConnections = []
+        self._drawingShape = None
 
         # Create the defualt pen for shape drawing
         brush = QtGui.QBrush(QtGui.QColor('red'))
@@ -78,8 +81,11 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
         return self.shapes
 
     def setView(self, view, items):
+        self._cancelDrawing()
+        if self.roi is not None:
+            self.removeRoi()
         self.plotView = view
-        self.plotItems = items
+        self.plotItems = items if items is not None else []
         try:
             self.viewBox = self.plotView.getViewBox()
         except AttributeError:
@@ -95,6 +101,40 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
     def clearShapes(self):
         self.shapes.clearShapes()
+
+    def _connectDrawing(self, signal, callback):
+        signal.connect(callback)
+        self._drawingConnections.append((signal, callback))
+
+    def _disconnectDrawing(self, signal, callback):
+        try:
+            signal.disconnect(callback)
+        except TypeError:
+            pass
+        self._drawingConnections = [
+            connection for connection in self._drawingConnections
+            if connection != (signal, callback)]
+
+    def _clearDrawingConnections(self):
+        for signal, callback in self._drawingConnections:
+            try:
+                signal.disconnect(callback)
+            except TypeError:
+                pass
+        self._drawingConnections = []
+
+    def _cancelDrawing(self):
+        self._clearDrawingConnections()
+        if (self._drawingShape is not None
+                and self._drawingShape in self.shapes.shapeList):
+            row = self.shapes.shapeList.index(self._drawingShape)
+            self.shapes.removeShape(self.shapes.index(row))
+        self._drawingShape = None
+
+    def _finishDrawing(self):
+        self._clearDrawingConnections()
+        self._drawingShape = None
+        self.shapes.updateView()
 
 ############ Dialog methods
 
@@ -145,7 +185,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             xPos, yPos, xSize, ySize, rows, columns, color, result = \
                 self.dialog.initialValues
         else:
-            raise('Result code not recognised')
+            raise ValueError('Result code not recognised')
 
         self.dialog.shape.nRows = rows
         self.dialog.shape.nColumns = columns
@@ -172,7 +212,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
         elif code == 0:
             x, y, xSize, ySize, color, result = self.dialog.initialValues
         else:
-            raise('Result code not recognised')
+            raise ValueError('Result code not recognised')
 
         self.dialog.shape.setRect(x, y, xSize, ySize)
         pen = QtGui.QPen(QtGui.QBrush(color), QPEN_WIDTH)
@@ -258,22 +298,23 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
     def drawRect(self):
         self.dialog = RectDialog(parent=self)
-        self.scene.sigMouseClicked.connect(self.mouseClicked_rect1)
+        self._drawingShape = None
+        self._connectDrawing(
+            self.scene.sigMouseClicked, self.mouseClicked_rect1)
         self.dialog.accepted.connect(self.drawRectFromValues)
         self.dialog.rejected.connect(self.cancelDrawRect)
 
     def cancelDrawRect(self):
-        try:
-            self.scene.sigMouseClicked.disconnect(self.mouseClicked_rect1)
-        except TypeError:
-            pass
+        self._cancelDrawing()
 
     def drawRectFromValues(self):
+        self._finishDrawing()
         x, y, xSize, ySize, color, accepted = self.dialog.getValues()
-        self.shapes.append(QtWidgets.QGraphicsRectItem(
-                QtCore.QRectF(x,y,xSize,ySize)))
-        self.shapes[-1].setPen(self.pen)
-        self.plotView.addItem(self.shapes[-1])
+        shape = QtWidgets.QGraphicsRectItem(
+            QtCore.QRectF(x, y, xSize, ySize))
+        shape.setPen(QtGui.QPen(QtGui.QBrush(color), QPEN_WIDTH))
+        self.shapes.append(shape)
+        self.plotView.addItem(shape)
 
     def updateRect(self, x, y, xSize, ySize):
         self.shapes[-1].setRect(QtCore.QRectF(x, y, xSize, ySize))
@@ -330,12 +371,12 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             self.dialog.setShape(self.shapes[-1])
             self.updateRect(imgPos.x(), imgPos.y(), 0,0)
             #self.updateRect(pos.x(), pos.y(), 0 ,0)
-            self.scene.sigMouseMoved.connect(
-                    self.mouseMoved_rect)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_rect1)
-            self.scene.sigMouseClicked.connect(
-                    self.mouseClicked_rect2)
+            self._drawingShape = self.shapes[-1]
+            self._disconnectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_rect1)
+            self._connectDrawing(self.scene.sigMouseMoved, self.mouseMoved_rect)
+            self._connectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_rect2)
 
     def mouseClicked_rect2(self, event):
         logging.debug("Mouse clicked 2")
@@ -346,12 +387,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
                 and pos.y() < scene.height()
                 and pos.x() < scene.width()):
 
-            self.scene.sigMouseMoved.disconnect(
-                    self.mouseMoved_rect)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_rect2)
-
-            self.shapes.updateView()
+            self._finishDrawing()
 
 # Line drawing methods
 #############################
@@ -368,25 +404,25 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
     def drawLine(self):
         self.dialog = LineDialog(parent=self)
-        self.scene.sigMouseClicked.connect(self.mouseClicked_line1)
+        self._drawingShape = None
+        self._connectDrawing(
+            self.scene.sigMouseClicked, self.mouseClicked_line1)
         self.dialog.accepted.connect(self.drawLineFromValues)
         self.dialog.rejected.connect(self.cancelDrawLine)
 
     def cancelDrawLine(self):
-        try:
-            self.scene.sigMouseClicked.disconnect(self.mouseClicked_line1)
-        except TypeError:
-            pass
+        self._cancelDrawing()
 
     def drawLineFromValues(self):
+        self._finishDrawing()
         x1, y1, x2, y2, color, accepted = self.dialog.getValues()
         self.shapes.append(QtWidgets.QGraphicsLineItem(x1,y1,x2,y2))
         pen = QtGui.QPen(QtGui.QBrush(color), QPEN_WIDTH)
         self.shapes[-1].setPen(pen)
         self.plotView.addItem(self.shapes[-1])
 
-    def updateLine(self, x1, x2, y1, y2):
-        self.shapes[-1].setLine(QtCore.QLineF(x1, x2, y1, y2))
+    def updateLine(self, x1, y1, x2, y2):
+        self.shapes[-1].setLine(QtCore.QLineF(x1, y1, x2, y2))
         self.dialog.setValuesFromShape()
 
     def mouseMoved_line(self, pos):
@@ -437,12 +473,12 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             #imgPos = self.plotItem.mapFromScene(pos)
 
             self.updateLine(imgPos.x(), imgPos.y(), imgPos.x(),imgPos.y())
-            self.scene.sigMouseMoved.connect(
-                    self.mouseMoved_line)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_line1)
-            self.scene.sigMouseClicked.connect(
-                    self.mouseClicked_line2)
+            self._drawingShape = self.shapes[-1]
+            self._disconnectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_line1)
+            self._connectDrawing(self.scene.sigMouseMoved, self.mouseMoved_line)
+            self._connectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_line2)
 
     def mouseClicked_line2(self, event):
         logging.debug("Line Mouse clicked 2")
@@ -451,12 +487,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
         if      (pos.y() > 0 and pos.x() > 0
                 and pos.y() < self.scene.height()
                 and pos.x() < self.scene.width()):
-            self.scene.sigMouseMoved.disconnect(
-                    self.mouseMoved_line)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_line2)
-
-            self.shapes.updateView()
+            self._finishDrawing()
 
 ########## Grid Drawing ##############
 
@@ -475,17 +506,17 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
     # if size is 0, draw grid, else add grid
     def drawGrid(self):
         self.dialog = GridDialog(parent=self)
-        self.scene.sigMouseClicked.connect(self.mouseClicked_grid1)
+        self._drawingShape = None
+        self._connectDrawing(
+            self.scene.sigMouseClicked, self.mouseClicked_grid1)
         self.dialog.accepted.connect(self.drawGridFromValues)
         self.dialog.rejected.connect(self.cancelDrawGrid)
 
     def cancelDrawGrid(self):
-        try:
-            self.scene.sigMouseClicked.disconnect(self.mouseClicked_grid1)
-        except TypeError:
-            pass
+        self._cancelDrawing()
 
     def drawGridFromValues(self):
+        self._finishDrawing()
         xPos, yPos, xSize, ySize, rows, cols, color, result = \
             self.dialog.getValues()
         grid = Grid(QtCore.QRectF(
@@ -552,12 +583,12 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             #     self.plotView.addItem(i)
             #     i.setPen(QtGui.QPen(QtCore.Qt.red))
             # self.grid.setPen(QtGui.QPen(self.color))
-            self.scene.sigMouseMoved.connect(
-                    self.mouseMoved_grid)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_grid1)
-            self.scene.sigMouseClicked.connect(
-                    self.mouseClicked_grid2)
+            self._drawingShape = grid
+            self._disconnectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_grid1)
+            self._connectDrawing(self.scene.sigMouseMoved, self.mouseMoved_grid)
+            self._connectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_grid2)
 
     def mouseClicked_grid2(self, event):
         logging.debug("Grid Mouse clicked 2")
@@ -568,12 +599,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
                 and pos.y() < scene.height()
                 and pos.x() < scene.width()):
 
-            self.scene.sigMouseMoved.disconnect(
-                    self.mouseMoved_grid)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_grid2)
-
-            self.shapes.updateView()
+            self._finishDrawing()
 
 ########## Circle Drawing ###########
 
@@ -588,17 +614,17 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
     def drawCirc(self):
         self.dialog = CircDialog(parent=self)
-        self.scene.sigMouseClicked.connect(self.mouseClicked_circ1)
+        self._drawingShape = None
+        self._connectDrawing(
+            self.scene.sigMouseClicked, self.mouseClicked_circ1)
         self.dialog.accepted.connect(self.drawCircFromValues)
         self.dialog.rejected.connect(self.cancelDrawCirc)
 
     def cancelDrawCirc(self):
-        try:
-            self.scene.sigMouseClicked.disconnect(self.mouseClicked_circ1)
-        except TypeError:
-            pass
+        self._cancelDrawing()
 
     def drawCircFromValues(self):
+        self._finishDrawing()
         x, y, r, color, accepted = self.dialog.getValues()
         self.shapes.append(QtWidgets.QGraphicsEllipseItem(
                         QtCore.QRectF(x-r,y-r,2*r,2*r)))
@@ -647,12 +673,12 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             self.plotView.addItem(self.shapes[-1])
             self.dialog.setShape(self.shapes[-1])
 
-            self.scene.sigMouseMoved.connect(
-                    self.mouseMoved_circ)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_circ1)
-            self.scene.sigMouseClicked.connect(
-                    self.mouseClicked_circ2)
+            self._drawingShape = self.shapes[-1]
+            self._disconnectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_circ1)
+            self._connectDrawing(self.scene.sigMouseMoved, self.mouseMoved_circ)
+            self._connectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_circ2)
 
     def mouseClicked_circ2(self, event):
         pos = event.pos()
@@ -662,12 +688,7 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
                 and pos.y() < scene.height()
                 and pos.x() < scene.width()):
 
-            self.scene.sigMouseMoved.disconnect(
-                    self.mouseMoved_circ)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_circ2)
-
-            self.shapes.updateView()
+            self._finishDrawing()
 
 ########## Elipse Drawing ###########
 
@@ -682,17 +703,17 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
     def drawElipse(self):
         self.dialog = ElipseDialog(parent=self)
-        self.scene.sigMouseClicked.connect(self.mouseClicked_elipse1)
+        self._drawingShape = None
+        self._connectDrawing(
+            self.scene.sigMouseClicked, self.mouseClicked_elipse1)
         self.dialog.accepted.connect(self.drawElipseFromValues)
         self.dialog.rejected.connect(self.cancelDrawElipse)
 
     def cancelDrawElipse(self):
-        try:
-            self.scene.sigMouseClicked.disconnect(self.mouseClicked_elipse1)
-        except TypeError:
-            pass
+        self._cancelDrawing()
 
     def drawElipseFromValues(self):
+        self._finishDrawing()
         x, y, rx, ry, color, accepted = self.dialog.getValues()
         self.shapes.append(QtWidgets.QGraphicsEllipseItem(
                         QtCore.QRectF(x-rx, y-ry, 2*rx, 2*ry)))
@@ -716,8 +737,8 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
 
 #            r = numpy.sqrt((self.mousePos[0]-self.elipseCenter[0])**2 +
 #                        (self.mousePos[1]-self.elipseCenter[1])**2)
-            rx = self.mousePos[0] - self.elipseCenter[0]
-            ry = self.mousePos[1] - self.elipseCenter[1]
+            rx = abs(self.mousePos[0] - self.elipseCenter[0])
+            ry = abs(self.mousePos[1] - self.elipseCenter[1])
 
             self.updateElipse(self.elipseCenter[0], self.elipseCenter[1], rx, ry)
 
@@ -743,12 +764,13 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
             self.plotView.addItem(self.shapes[-1])
             self.dialog.setShape(self.shapes[-1])
 
-            self.scene.sigMouseMoved.connect(
-                    self.mouseMoved_elipse)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_elipse1)
-            self.scene.sigMouseClicked.connect(
-                    self.mouseClicked_elipse2)
+            self._drawingShape = self.shapes[-1]
+            self._disconnectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_elipse1)
+            self._connectDrawing(
+                self.scene.sigMouseMoved, self.mouseMoved_elipse)
+            self._connectDrawing(
+                self.scene.sigMouseClicked, self.mouseClicked_elipse2)
 
     def mouseClicked_elipse2(self, event):
         pos = event.pos()
@@ -758,83 +780,91 @@ class ShapeDrawer(QtWidgets.QWidget, Ui_ShapeDrawer):
                 and pos.y() < scene.height()
                 and pos.x() < scene.width()):
 
-            self.scene.sigMouseMoved.disconnect(
-                    self.mouseMoved_elipse)
-            self.scene.sigMouseClicked.disconnect(
-                    self.mouseClicked_elipse2)
-
-            self.shapes.updateView()
+            self._finishDrawing()
 
 ########### ROI tools #################################
 
     def setROI(self, checked):
-        if checked:
-            shape = self.dialog.shape
-            if type(shape) in [QtWidgets.QGraphicsRectItem, Grid]:
-                x, y, xSize, ySize  = self.dialog.getValues()[:4]
-                try:
-                    if type(self.roi) is RectROI:
-                        self.roi.setPos([x,y])
-                        self.roi.setSize([xSize,ySize])
-                    else:
-                        self.plotView.removeItem(self.roi)
-                        self.roi = RectROI([x,y],[xSize,ySize], removable=True)
-                        self.plotView.addItem(self.roi)
-                except AttributeError:
-                    self.roi = RectROI([x, y], [xSize, ySize], removable=True)
-                    self.plotView.addItem(self.roi)
-            elif type(shape) is QtWidgets.QGraphicsEllipseItem:
-                x, y, r = self.dialog.getValues()[:3]
-                cent_x, cent_y, diam = x-r, y-r, 2*r
-                try:
-                    if type(self.roi) is CircleROI:
-                        self.roi.setPos([cent_x,cent_y])
-                        self.roi.setSize([diam,diam])
-                    else:
-                        self.plotView.removeItem(self.roi)
-                        self.roi = CircleROI([cent_x,cent_y],[diam,diam], removable=True)
-                        self.plotView.addItem(self.roi)
-                except AttributeError:
-                    self.roi = CircleROI([cent_x,cent_y],[diam,diam], removable=True)
-                    self.plotView.addItem(self.roi)
-            elif type(shape) is QtWidgets.QGraphicsLineItem:
-                x1, y1, x2, y2 = self.dialog.getValues()[:4]
-                try:
-                    if type(self.roi) is LineSegmentROI:
-                        self.roi.setPos([(x1,y1),(x2,y2)])
-                    else:
-                        self.plotView.removeItem(self.roi)
-                        self.roi = LineSegmentROI([(x1,y1),(x2,y2)], removable=True)
-                        self.plotView.addItem(self.roi)
-                except AttributeError:
-                    self.roi = LineSegmentROI([(x1,y1),(x2,y2)], removable=True)
-                    self.plotView.addItem(self.roi)
-            self.roi.sigRemoveRequested.connect(self.removeRoi)
-            # If there's a MagicPlotImageItem in the list, connect the region changed 
-            # signal to the updateWindows function of that plotItem
-            for i in self.plotItems:
-                if type(i) is magicplot.MagicPlotImageItem:
-                    self.roiPlotItem = i
-                    self.plotRoiButton.setEnabled(True)
-                    self.plotRoiButton.clicked.connect(self.plotROIHandler)
-                    self.roi.sigRegionChanged.connect(i.updateWindows)
+        if not checked:
+            self.removeRoi()
+            return
+
+        shape = getattr(self.dialog, 'shape', None)
+        if shape is None:
+            return
+
+        if isinstance(shape, (QtWidgets.QGraphicsRectItem, Grid)):
+            x, y, width, height = self.dialog.getValues()[:4]
+            roi_class = RectROI
+            position, size = [x, y], [width, height]
+            segments = None
+        elif isinstance(shape, QtWidgets.QGraphicsEllipseItem):
+            values = self.dialog.getValues()
+            if isinstance(self.dialog, ElipseDialog):
+                x, y, rx, ry = values[:4]
+                roi_class = EllipseROI
+                position, size = [x-rx, y-ry], [2*rx, 2*ry]
+            else:
+                x, y, radius = values[:3]
+                roi_class = CircleROI
+                position = [x-radius, y-radius]
+                size = [2*radius, 2*radius]
+            segments = None
+        elif isinstance(shape, QtWidgets.QGraphicsLineItem):
+            x1, y1, x2, y2 = self.dialog.getValues()[:4]
+            roi_class = LineSegmentROI
+            position, size = None, None
+            segments = [(x1, y1), (x2, y2)]
         else:
-            try:
-                self.plotView.removeItem(self.roi)
-                self.removeRoi()
-            except AttributeError as e:
-                raise
+            raise TypeError("Unsupported shape for an ROI")
+
+        if self.roi is None or not isinstance(self.roi, roi_class):
+            self.removeRoi()
+            if roi_class is LineSegmentROI:
+                self.roi = roi_class(segments, removable=True)
+            else:
+                self.roi = roi_class(position, size, removable=True)
+            self.plotView.addItem(self.roi)
+            self.roi.sigRemoveRequested.connect(self.removeRoi)
+            self.roi.sigRegionChanged.connect(self._updateRoiWindows)
+            self.plotRoiButton.clicked.connect(self.plotROIHandler)
+        elif roi_class is LineSegmentROI:
+            self.roi.setPos(segments)
+        else:
+            self.roi.setPos(position)
+            self.roi.setSize(size)
+
+        self.roiPlotItem = next(
+            (item for item in self.plotItems
+             if isinstance(item, magicplot.MagicPlotImageItem)),
+            None)
+        self.plotRoiButton.setEnabled(self.roiPlotItem is not None)
+
+    def _updateRoiWindows(self):
+        if self.roiPlotItem is not None:
+            self.roiPlotItem.updateWindows()
 
     def plotROIHandler(self):
         self.roiPlotItem.plotROI(self.roi)
 
     def removeRoi(self):
-        self.plotView.removeItem(self.roi)
+        if self.roi is not None:
+            if self.roiPlotItem is not None:
+                self.roiPlotItem.freezeRoiWindows(self.roi)
+            try:
+                self.roi.sigRemoveRequested.disconnect(self.removeRoi)
+                self.roi.sigRegionChanged.disconnect(self._updateRoiWindows)
+            except TypeError:
+                pass
+            if self.roi.scene() is not None:
+                self.plotView.removeItem(self.roi)
         self.roi = None
+        self.roiPlotItem = None
         self.plotRoiButton.setEnabled(False)
-        self.plotRoiButton.clicked.disconnect(self.plotROIHandler)
-        if self.roiPlotItem:
-            self.roiPlotItem = None
+        try:
+            self.plotRoiButton.clicked.disconnect(self.plotROIHandler)
+        except TypeError:
+            pass
 
 class ShapeDialog(QtWidgets.QDialog):
     """
@@ -851,7 +881,11 @@ class ShapeDialog(QtWidgets.QDialog):
         self.colorButton = QtWidgets.QPushButton("Color")
         self.roiButton = QtWidgets.QCheckBox("Set RoI")
         # if the plot isn't an image plot, don't allow ROIs
-        if type(self.parent().plotItems[0]) is magicplot.MagicPlotImageItem:
+        plot_items = self.parent().plotItems
+        has_image = any(
+            isinstance(item, magicplot.MagicPlotImageItem)
+            for item in plot_items)
+        if has_image:
             self.roiButton.toggled.connect(self.parent().setROI)
         else:
             self.roiButton.setEnabled(False)
@@ -1224,12 +1258,17 @@ class ShapeList(QtWidgets.QListView):
 
     def keyPressEvent(self, event):
         if event.key() == QtCore.Qt.Key_Delete:
-            self.delKeySig.emit(self.currentIndex())
+            index = self.currentIndex()
+            if index.isValid():
+                self.delKeySig.emit(index)
+            event.accept()
         else:
-            pass
+            super(ShapeList, self).keyPressEvent(event)
 
     def contextMenuEvent(self, event):
         index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
         menu = QtWidgets.QMenu(self)
         delete = QtWidgets.QAction('Delete shape', self)
         delete.triggered.connect(

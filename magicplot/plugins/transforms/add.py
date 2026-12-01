@@ -1,3 +1,8 @@
+import numpy
+
+from magicplot.transformPlugins import TransformPlugin
+
+
 class Plugin(TransformPlugin):
 
     def __init__(self):
@@ -5,10 +10,12 @@ class Plugin(TransformPlugin):
                 name='add')
 
     def transform(self):
-        # 1D data has length 2, as in (x,y)
-        # Stupidly pyqtgraph can't plot data in the format it gives you, so 
-        # need to give it an array of shape (N, 2) with x and y columns
-        if len(self.data) == 2:
-            return numpy.array([self.data[0], self.data[1] + self.params['add']]).T
-        else:
-            return self.data + self.params['add']
+        if isinstance(self.data, (tuple, list)) and len(self.data) == 2:
+            x_data, y_data = self.data
+            return numpy.column_stack(
+                (x_data, y_data + self.params['add']))
+        if (isinstance(self.data, numpy.ndarray) and self.data.ndim == 2
+                and self.data.shape[1] == 2):
+            return numpy.column_stack(
+                (self.data[:, 0], self.data[:, 1] + self.params['add']))
+        return self.data + self.params['add']
