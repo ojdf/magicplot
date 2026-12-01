@@ -27,6 +27,7 @@
 
 ### Fixed
 
+- Manually selected histogram levels no longer reset on new image frames.
 - Plot data readouts, ROI selection and lifecycle, shape drawing and list-model
   handling, including dialog cancellation and duplicate signal connections.
 - Transform parameter widgets, stale transform results and data dimensionality

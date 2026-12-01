@@ -116,6 +116,66 @@ def test_context_menu_color_map_updates_image(plot_widget):
     assert not numpy.array_equal(grayscale_lut, viridis_lut)
 
 
+@pytest.mark.parametrize('selection', ['boxes', 'histogram'])
+@pytest.mark.parametrize('transformed', [False, True])
+def test_manual_histogram_levels_survive_new_frames(
+        plot_widget, qapp, selection, transformed):
+    item = plot_widget.getImageItem()
+    item.setData(numpy.arange(16.0).reshape(4, 4))
+
+    if selection == 'boxes':
+        plot_widget.histWidget.minLevelBox.setValue(2)
+        plot_widget.histWidget.maxLevelBox.setValue(8)
+    else:
+        plot_widget.hist.setLevels(2, 8)
+
+    assert not plot_widget.histWidget.histToggle.isChecked()
+    frame = numpy.arange(16.0).reshape(4, 4) + 100
+    if transformed:
+        item._setTransformedData(frame)
+    else:
+        item.setData(frame)
+    qapp.processEvents()
+
+    numpy.testing.assert_allclose(plot_widget.hist.getLevels(), (2, 8))
+    numpy.testing.assert_allclose(item.getLevels(), (2, 8))
+    assert plot_widget.histWidget.minLevelBox.value() == 2
+    assert plot_widget.histWidget.maxLevelBox.value() == 8
+
+    plot_widget.histWidget.histToggle.setChecked(True)
+    item.setData(frame + 100)
+    qapp.processEvents()
+    numpy.testing.assert_allclose(plot_widget.hist.getLevels(), (200, 215))
+    numpy.testing.assert_allclose(item.getLevels(), (200, 215))
+
+    plot_widget.hist.setLevels(203, 210)
+    item.setData(frame + 200)
+    qapp.processEvents()
+    numpy.testing.assert_allclose(plot_widget.hist.getLevels(), (203, 210))
+    numpy.testing.assert_allclose(item.getLevels(), (203, 210))
+
+
+def test_auto_histogram_can_be_reenabled_before_first_frame(plot_widget):
+    item = plot_widget.getImageItem()
+    plot_widget.histWidget.histToggle.setChecked(False)
+    plot_widget.histWidget.histToggle.setChecked(True)
+
+    item.setData(numpy.arange(16.0).reshape(4, 4))
+
+    numpy.testing.assert_allclose(item.getLevels(), (0, 15))
+
+
+def test_manual_histogram_levels_set_before_first_frame_are_preserved(plot_widget):
+    item = plot_widget.getImageItem()
+    plot_widget.hist.setLevels(2, 8)
+
+    item.setData(numpy.arange(16.0).reshape(4, 4))
+
+    assert not plot_widget.histWidget.histToggle.isChecked()
+    numpy.testing.assert_allclose(plot_widget.hist.getLevels(), (2, 8))
+    numpy.testing.assert_allclose(item.getLevels(), (2, 8))
+
+
 def test_macos_context_menus_use_fusion_without_changing_app_style(
         qapp, monkeypatch):
     module = importlib.import_module('magicplot.magicplot')

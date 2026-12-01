@@ -43,6 +43,14 @@ For an empty image item created with ``getImageItem()``, the view fits the
 first image when it arrives. Later image updates do not reset the view, so
 manual zoom and pan are preserved.
 
+Histogram levels
+----------------
+
+The histogram's **Auto Levels** option adjusts image levels for each new
+frame. Changing the histogram selection or its Min and Max values disables
+automatic levels and keeps the selected range on subsequent frames. Re-enable
+**Auto Levels** to resume automatic adjustment.
+
 .. automodule:: magicplot.magicplot
     :members:
     :undoc-members:

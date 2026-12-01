@@ -741,19 +741,18 @@ class MagicPlot(QtWidgets.QWidget, Ui_MagicPlot):
                 self.hist.sigLevelsChanged.disconnect(
                     self.histWidget.histToggle.click)
                 levels = self.plotItem.getLevels()
-                self.plotItem.setOpts(autoLevels=False)
                 self.plotItem.sigImageChanged.connect(self.setLevelsFromHist)
                 self.hist.sigLevelsChanged.connect(self.setLevelBoxes)
                 self.hist.setLevels(levels[0], levels[1])
             else:
-                self.plotItem.setOpts(autoLevels=True)
                 im = self.plotItem.image
-                self.plotItem.setLevels((im.min(), im.max()))
                 try:
                     self.plotItem.sigImageChanged.disconnect(self.setLevelsFromHist)
                 except TypeError:
                     logging.debug('Histogram not connected so cannot disconnect')
-                self.hist.setLevels(im.min(), im.max())
+                if im is not None:
+                    self.plotItem.setLevels((im.min(), im.max()))
+                    self.hist.setLevels(im.min(), im.max())
                 self.hist.sigLevelsChanged.connect(
                     self.histWidget.histToggle.click)
         except TypeError:
@@ -860,11 +859,15 @@ class MagicPlotImageItem(pyqtgraph.ImageItem):
                 self, image, self._transformRequestId)
             return
 
+        if not self.parent.autoLevels and 'levels' not in kwargs:
+            kwargs.setdefault('autoLevels', False)
+
         # call the pyqtgraph.ImageItem.setImage() function
         super(MagicPlotImageItem, self).setImage(image, **kwargs)
 
     def _setTransformedData(self, data):
-        super(MagicPlotImageItem, self).setImage(data)
+        super(MagicPlotImageItem, self).setImage(
+            data, autoLevels=self.parent.autoLevels)
 
     def informViewBoundsChanged(self):
         super(MagicPlotImageItem, self).informViewBoundsChanged()
