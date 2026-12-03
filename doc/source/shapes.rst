@@ -10,6 +10,9 @@ using the *Plot RoI* button on the shapes panel. As well as by drawing, shapes
 can be defined by typing in values to the shape dialog, or from the command line
 by using the following MagicPlot functions:
 
+RoI plot windows update with the source image while the region exists. Removing
+the region leaves its plot windows open, showing their last data.
+
 .. automethod:: magicplot.magicplot.MagicPlot.addRect
     :noindex:
 .. automethod:: magicplot.magicplot.MagicPlot.addLine

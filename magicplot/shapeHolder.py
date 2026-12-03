@@ -19,39 +19,55 @@ class ShapeContainer(QtCore.QAbstractListModel):
         self.parent = parent
         self.shapeList = []
 
-    def rowCount(self, index):
+    def rowCount(self, index=QtCore.QModelIndex()):
+        if index.isValid():
+            return 0
         return len(self.shapeList)
 
     def data(self, index, role):
         if role!=QtCore.Qt.DisplayRole:
             return None
 
-        if len(self.shapeList)==0:
+        if not index.isValid() or index.row() >= len(self.shapeList):
             return None
 
         return getShapeName(self.shapeList[index.row()])
 
     def append(self, shape):
-        self.beginInsertRows(QtCore.QModelIndex(), 0, 0)
+        row = len(self.shapeList)
+        self.beginInsertRows(QtCore.QModelIndex(), row, row)
         self.shapeList.append(shape)
         self.endInsertRows()
 
     def removeShape(self, index):
-        self.beginRemoveRows(QtCore.QModelIndex(), 0, 0)
+        row = index.row()
+        if row < 0 or row >= len(self.shapeList):
+            return
+        self.beginRemoveRows(QtCore.QModelIndex(), row, row)
         shape = self.shapeList.pop(index.row())
         shape.setVisible(False)
-        self.parent.plotView.removeItem(shape)
+        scene = shape.scene()
+        if scene is not None:
+            scene.removeItem(shape)
         self.endRemoveRows()
 
     def clearShapes(self):
-        self.beginRemoveRows(QtCore.QModelIndex(), 0, 0)
+        if not self.shapeList:
+            return
+        self.beginRemoveRows(
+            QtCore.QModelIndex(), 0, len(self.shapeList) - 1)
         for i in self.shapeList:
             i.setVisible(False)
+            scene = i.scene()
+            if scene is not None:
+                scene.removeItem(i)
         self.shapeList = []
         self.endRemoveRows()
 
     def updateView(self):
-        self.dataChanged.emit(QtCore.QModelIndex(), QtCore.QModelIndex())
+        if self.shapeList:
+            self.dataChanged.emit(
+                self.index(0), self.index(len(self.shapeList) - 1))
 
     def __getitem__(self, index):
         return self.shapeList[index]

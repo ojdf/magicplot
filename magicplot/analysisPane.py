@@ -1,7 +1,7 @@
 from __future__ import division
-import sys
+import copy
+import importlib.util
 import os
-import importlib
 # SRC_PATH = os.path.dirname(os.path.abspath(__file__))
 # os.system("pyuic4 {0}/analysisPane.ui > {0}/analysisPane_ui.py".format(SRC_PATH))
 # Try importing PyQt5, if not fall back to PyQt4
@@ -17,12 +17,10 @@ from .analysisPlugins import AnalysisPlugin, Analyser
 # from . import pyqtgraph
 import pyqtgraph
 
-import numpy
-import magicplot
 import logging
 
-# Get this files path so we can get plugin
-import os
+import numpy
+
 PATH = os.path.dirname(os.path.abspath(__file__))
 
 class AnalysisPane(QtWidgets.QWidget):
@@ -33,11 +31,10 @@ class AnalysisPane(QtWidgets.QWidget):
         super(AnalysisPane, self).__init__(parent)
         self.getPluginList()
         self.setupUi()
-        self.analyser = Analyser(self)
-        self.analyser.pluginList = self.pluginList
-        self.analyser.emitter.sigAnalysisFinished.connect(self.updateOutput)
+        self._analysisGeneration = 0
+        self._analysisRunning = False
+        self._pendingAnalysis = None
         self.runPluginSignal.connect(self.updateData)
-        QtCore.QThreadPool.globalInstance().start(self.analyser)
         self.data = None
         self.active = False
 
@@ -60,36 +57,66 @@ class AnalysisPane(QtWidgets.QWidget):
         self.setLayout(self.layout)
 
     def checkActiveHandler(self, checked):
-        if checked:
-            self.active = True
-        else:
-            self.active = False
+        self.active = checked
+        if not checked:
+            self._analysisGeneration += 1
+            self._pendingAnalysis = None
 
     def updateData(self, data):
         if self.active:
             if data is not None:
                 self.data = data
-            try:
-                if self.region.isVisible():
+            if self.data is None:
+                return
+
+            pluginData = self.data
+            if (self.mplot.plotMode == 1 and hasattr(self, 'region')
+                    and self.region.isVisible()):
+                x_data = numpy.asarray(self.data[0])
+                finite_x = x_data[numpy.isfinite(x_data)]
+                if finite_x.size:
+                    bounds = (numpy.min(finite_x), numpy.max(finite_x))
+                    self.region.setBounds(bounds)
                     pluginData = self.region.setData(self.data)
-                    self.region.setBounds((self.data[0][0], self.data[0][-1]))
-                else:
-                    pluginData = self.data
-            except AttributeError:
-                pluginData = self.data
-                logging.info('No 1D region - probably a 2d Plot')
-            except RuntimeError as e:
-                pluginData = self.data
-                logging.info(e)
 
             for i in self.pluginList:
                 i.setData(pluginData)
             self.runPlugins()
 
     def runPlugins(self):
-        if self.active:
-            self.analyser.data = self.data
-            QtCore.QThreadPool.globalInstance().start(self.analyser)
+        if not self.active:
+            return
+
+        plugin_inputs = []
+        for plugin in self.pluginList:
+            plugin.setParams()
+            with plugin._executionLock:
+                plugin_inputs.append((
+                    plugin,
+                    copy.deepcopy(plugin.data),
+                    copy.deepcopy(plugin.params)))
+
+        self._analysisGeneration += 1
+        self._pendingAnalysis = (
+            self._analysisGeneration, plugin_inputs)
+        self._startNextAnalysis()
+
+    def _startNextAnalysis(self):
+        if self._analysisRunning or self._pendingAnalysis is None:
+            return
+        generation, plugin_inputs = self._pendingAnalysis
+        self._pendingAnalysis = None
+        self._analysisRunning = True
+        analyser = Analyser(generation, plugin_inputs)
+        analyser.emitter.sigAnalysisFinished.connect(
+            self._analysisFinished)
+        QtCore.QThreadPool.globalInstance().start(analyser)
+
+    def _analysisFinished(self, generation, output):
+        self._analysisRunning = False
+        if self.active and generation == self._analysisGeneration:
+            self.updateOutput(output)
+        self._startNextAnalysis()
 
     def updateOutput(self, outputDict):
         for i,j in zip(outputDict, self.pluginList):
@@ -97,39 +124,62 @@ class AnalysisPane(QtWidgets.QWidget):
 
     def getPluginList(self):
         self.pluginList = []
-        path = os.path.abspath(os.path.join(PATH, './plugins/analysis'))
-        for i in os.listdir(path):
-            if i in ["__init__.py", "__pycache__"]:
+        path = os.path.join(PATH, 'plugins', 'analysis')
+        for filename in sorted(os.listdir(path)):
+            if not filename.endswith('.py') or filename == '__init__.py':
                 continue
 
-            fname = os.path.join(path, i)
-            with open(fname, 'r') as f:
-                exec(f.read(), globals())
-                self.pluginList.append(Plugin())
+            fname = os.path.join(path, filename)
+            module_name = '{}.plugins.analysis.{}'.format(
+                __package__, os.path.splitext(filename)[0])
+            spec = importlib.util.spec_from_file_location(module_name, fname)
+            if spec is None or spec.loader is None:
+                raise ImportError("Cannot load analysis plugin {}".format(fname))
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+                plugin_class = getattr(module, 'Plugin')
+                if not issubclass(plugin_class, AnalysisPlugin):
+                    raise TypeError(
+                        "{}.Plugin must inherit AnalysisPlugin".format(fname))
+                self.pluginList.append(plugin_class())
+            except Exception:
+                logging.exception("Failed to load analysis plugin %s", fname)
+                raise
 
     def toggleRegion(self, checked):
         # make sure we're in 1D plotMode!
-        if self.mplot.plotMode == 1:
-            if checked:
-                self.region.setVisible(True)
-                self.region.setRegion(
-                        (self.data[0][0], self.data[0][-1]))
-                self.region.setBounds(
-                        (self.data[0][0], self.data[0][-1]))
-                self.region.sigRegionChanged.connect(
-                        lambda: self.updateData(None))
-                self.updateData(None)
-            else:
+        if not checked:
+            if hasattr(self, 'region'):
                 self.region.setVisible(False)
-                self.region.sigRegionChanged.disconnect()
-                self.updateData(None)
+            self.updateData(None)
+            return
 
-        else:
-            pass
+        if (self.mplot.plotMode != 1 or self.data is None
+                or not isinstance(self.data, (tuple, list))
+                or len(self.data) != 2):
+            self.regionCheckbox.setChecked(False)
+            return
+        x_data = numpy.asarray(self.data[0])
+        finite_x = x_data[numpy.isfinite(x_data)]
+        if finite_x.size == 0:
+            self.regionCheckbox.setChecked(False)
+            return
+        bounds = (numpy.min(finite_x), numpy.max(finite_x))
+        self.region.blockSignals(True)
+        self.region.setBounds(bounds)
+        self.region.setRegion(bounds)
+        self.region.blockSignals(False)
+        self.region.setVisible(True)
+        self.updateData(None)
 
     def initRegion(self, view):
+        if hasattr(self, 'region') and self.region.scene() is not None:
+            self.region.scene().removeItem(self.region)
         self.region = Region()
         self.region.setVisible(False)
+        self.region.sigRegionChanged.connect(
+            lambda: self.updateData(None))
         view.addItem(self.region)
 
 class Region(pyqtgraph.LinearRegionItem):
@@ -139,7 +189,11 @@ class Region(pyqtgraph.LinearRegionItem):
 
     def setData(self, data):
         x1, x2 = self.getRegion()
-        index1 = int((x1 - data[0][0])/data[0][-1] * len(data[0]))
-        index2 = int((x2 - data[0][0])/data[0][-1] * len(data[0]))
-        self.data = [data[0][index1:index2], data[1][index1:index2]]
+        x_data = numpy.asarray(data[0])
+        y_data = numpy.asarray(data[1])
+        if x_data.shape != y_data.shape:
+            raise ValueError("Region x and y data must have matching shapes")
+        lower, upper = sorted((x1, x2))
+        selected = (x_data >= lower) & (x_data <= upper)
+        self.data = [x_data[selected], y_data[selected]]
         return self.data

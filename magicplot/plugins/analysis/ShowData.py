@@ -1,3 +1,6 @@
+from magicplot.analysisPlugins import AnalysisPlugin
+
+
 class Plugin(AnalysisPlugin):
 
     def __init__(self):

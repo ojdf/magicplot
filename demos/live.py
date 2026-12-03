@@ -1,10 +1,8 @@
-"""
-Simpe live updating example using magicplot
-"""
+"""Simple live-updating 2D image example using MagicPlot."""
 
 import magicplot
-import time
 import numpy
+import threading
 
 from PyQt5 import QtCore
 
@@ -30,15 +28,22 @@ class UpdateThread(QtCore.QThread):
 
     def __init__(self, decimation):
         super(UpdateThread, self).__init__()
+        if decimation <= 0:
+            raise ValueError('decimation must be greater than zero')
         self.decimation = decimation
         self.ccd = DummyCCD(100,100)
+        self._stopEvent = threading.Event()
 
     # This function is called when you say "updateThread.start()":
     def run(self):
-        while self.isRunning:
+        while not self._stopEvent.is_set():
             frame = self.ccd.grab_frame()
             self.emitUpdateSignal(frame)
-            time.sleep(1./self.decimation)
+            if self._stopEvent.wait(1.0 / self.decimation):
+                break
+
+    def stop(self):
+        self._stopEvent.set()
 
     # This function is called by the RTC everytime new data is ready:
     def emitUpdateSignal(self, data ):
@@ -56,14 +61,23 @@ class UpdateThread(QtCore.QThread):
         self.updateSignal.emit( data)
 
 
-app = magicplot.pyqtgraph.mkQApp()
-plt = magicplot.MagicPlot()
-im = plt.getImageItem()
-plt.show()
-t = UpdateThread(10)
-t.updateSignal.connect(im.setData)
-t.start()
-app.exec_()
-t.exit()
+def main():
+    app = magicplot.pyqtgraph.mkQApp()
+    plt = magicplot.MagicPlot()
+    image = plt.getImageItem()
+    plt.show()
+    thread = UpdateThread(10)
+    thread.updateSignal.connect(image.setData)
+    thread.start()
+    try:
+        app.exec_()
+    finally:
+        thread.stop()
+        thread.wait()
+        plt.close()
+
+
+if __name__ == '__main__':
+    main()
 
 
